@@ -1,0 +1,36 @@
+#!/command/with-contenv bash
+
+set -e
+cd /app
+
+DEST_DIR='/downloads/cache/'
+DIR="${XDG_STATE_HOME:-/config/state}/hat"
+DATABASE="${DIR}/syslog.db"
+ROW_LIMIT='100000'
+
+if ! [ -s "${DATABASE}" ]; then
+    exit 0
+fi
+
+ROW_RAW="$(s6-setuidgid app sqlite3 "${DATABASE}" 'SELECT count(rowid) FROM log;')"
+case "${ROW_RAW}" in
+    ('('*')') ROW_COUNT="$(s6-setuidgid app python3 -c 'print( tuple('"${ROW_RAW}"')[0] )')" ;;
+    (*) ROW_COUNT="${ROW_RAW}" ;;
+esac
+
+if ! [ "${ROW_COUNT:-0}" -gt "${ROW_LIMIT}" ]; then
+    exit 0
+fi
+
+s6-setuidgid app python3 /app/manage.py archive_hat_syslog "${DATABASE}" "${DEST_DIR}" "${ROW_LIMIT}" &&
+    s6-setuidgid app find "${DEST_DIR}" -name "${DATABASE##*/}" -type f -newer "${DATABASE}" -exec mv -v '{}' "${DATABASE}.0.new" ';' -quit &&
+    s6-setuidgid app mv -v "${DATABASE}" "${DATABASE}.0" &&
+    s6-setuidgid app mv -v "${DATABASE}.0.new" "${DATABASE}"
+
+let i=1
+until ! [ -e "${DATABASE}.${i}" ]; do
+    let ++i
+done
+s6-setuidgid app mv -v "${DATABASE}.0" "${DATABASE}.${i}"
+
+exit 0

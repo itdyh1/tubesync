@@ -11,7 +11,7 @@ class Command(BaseCommand):
             '--vacuum',
             action='store_true',
             default=False,
-            help=_('Optimize the database after all the rows were added'),
+            help='Optimize the database after all the rows were added',
         )
 
         parser.add_argument('source_db_path', type=str, help='Path to the source SQLite database file')

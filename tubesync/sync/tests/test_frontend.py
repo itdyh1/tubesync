@@ -300,9 +300,9 @@ class FrontEndTestCase(TestCase):
         # Check that the SponsorBlock categories remain saved
         self.assertEqual(source.sponsorblock_categories.selected_choices,
                          expected_categories)
-        # A source update schedules the normal exhaustive index task.
+        # A source update schedules the newest-first bootstrap task.
         new_task = TaskHistory.objects.filter(
-            name='sync.tasks.index_source',
+            name='sync.tasks.bootstrap_source',
             task_params__0__0=source_uuid,
         ).order_by('end_at').last()
         self.assertTrue(new_task)

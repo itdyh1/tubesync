@@ -317,12 +317,12 @@ def schedule_indexing():
         # schedule a new indexing task
         log.info(f'Scheduling an indexing task for source "{source.name}": {source.pk}')
         TaskHistory.schedule(
-            index_source,
+            bootstrap_source,
             str(source.pk),
-            delay=300,
+            delay=0,
             expires=40*60,
             remove_duplicates=True,
-            vn_fmt=_('Index media from source "{}"'),
+            vn_fmt=_('Index newest media from source "{}"'),
             vn_args=(source.name,),
         )
 
@@ -703,21 +703,39 @@ def _index_source(
                     priority=10+(5*num),
                     delay=max(0, 65-(30*num)),
                 )
-            priority = download_media_metadata.settings.get('default_priority', 50)
-            if source.download_media:
-                priority += 5
-            else:
-                priority -= 5
-            if not get_media_metadata_task(str(media.pk)):
-                log.info(f'Scheduling task to download metadata for: {media.url}')
-                TaskHistory.schedule(
-                    download_media_metadata,
-                    str(media.pk),
-                    priority=priority,
-                    remove_duplicates=True,
-                    vn_fmt=_('Downloading metadata for: "{}": {}'),
-                    vn_args=(media.key, media.name,),
+        priority = download_media_metadata.settings.get('default_priority', 50)
+        if source.download_media:
+            priority += 5
+        else:
+            priority -= 5
+        if partial:
+            # A bootstrap refresh must also repair items discovered by an older
+            # slow crawl. Queue a higher-priority copy; when it starts, Huey's
+            # duplicate handling revokes the older lower-priority task.
+            priority = max(
+                priority,
+                getattr(settings, 'INITIAL_SOURCE_TASK_PRIORITY', 100),
+            )
+        metadata_task = get_media_metadata_task(str(media.pk))
+        if not media.has_metadata and (
+            not metadata_task or metadata_task.priority < priority
+        ):
+            log.info(f'Scheduling task to download metadata for: {media.url}')
+            schedule_kwargs = {'priority': priority}
+            if partial:
+                schedule_kwargs['delay'] = getattr(
+                    settings,
+                    'INITIAL_SOURCE_TASK_DELAY',
+                    5,
                 )
+            TaskHistory.schedule(
+                download_media_metadata,
+                str(media.pk),
+                **schedule_kwargs,
+                remove_duplicates=True,
+                vn_fmt=_('Downloading metadata for: "{}": {}'),
+                vn_args=(media.key, media.name,),
+            )
     # Reset task.verbose_name to the saved value
     update_task_status(task, None)
     # Update any remaining items in the batches

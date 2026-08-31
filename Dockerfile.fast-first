@@ -1,6 +1,13 @@
 ARG TUBESYNC_BASE_IMAGE=ghcr.io/meeb/tubesync:latest
 FROM ${TUBESYNC_BASE_IMAGE}
 
+# The upstream image installs these YouTube helper services but does not add
+# them to the s6 user bundle, leaving yt-dlp's configured local endpoints down.
+RUN touch \
+    /etc/s6-overlay/s6-rc.d/user/contents.d/bgutil-ytdlp-pot-provider \
+    /etc/s6-overlay/s6-rc.d/user/contents.d/yt-cipher \
+    /etc/s6-overlay/s6-rc.d/yt-cipher/dependencies.d/bgutil-ytdlp-pot-provider-build
+
 # Keep the official runtime and replace only the forked application modules.
 COPY tubesync/sync /app/sync
 COPY tubesync/tubesync/settings.py /app/tubesync/settings.py

@@ -12,9 +12,9 @@ from common.models import TaskHistory
 from common.utils import glob_quote, mkdir_p
 from .models import Source, Media, Metadata
 from .tasks import (
-    get_media_download_task, get_media_metadata_task, get_media_thumbnail_task,
+    get_first_task, get_media_download_task, get_media_metadata_task, get_media_thumbnail_task,
     delete_all_media_for_source, save_all_media_for_source,
-    bootstrap_source, check_source_directory_exists, download_source_images, index_source,
+    bootstrap_source, check_source_directory_exists, download_source_images,
     download_media_file, download_media_metadata, download_media_image,
 )
 from .utils import delete_file
@@ -98,11 +98,11 @@ def source_pre_save(sender, instance, **kwargs):
     if recreate_index_source_task:
         # Indexing schedule has changed, recreate the indexing task
         TaskHistory.schedule(
-            index_source,
+            bootstrap_source,
             str(instance.pk),
             eta=instance.task_run_at_dt,
             remove_duplicates=True,
-            vn_fmt=_('Index media from source "{}"'),
+            vn_fmt=_('Index newest media from source "{}"'),
             vn_args=(instance.name,),
         )
 
@@ -177,11 +177,19 @@ def media_post_save(sender, instance, created, **kwargs):
     can_download_changed = False
     # New sources use a tiny newest-first bootstrap. Do not add the normal
     # one-minute task delays while that first download pipeline is starting.
-    initial_task_kwargs = (
-        {'delay': getattr(settings, 'INITIAL_SOURCE_TASK_DELAY', 5)}
-        if instance.source.last_crawl is None
-        else {}
+    bootstrap_in_progress = (
+        instance.source.last_crawl is not None and
+        bool(get_first_task(
+            'sync.tasks.bootstrap_source',
+            str(instance.source_id),
+        ))
     )
+    initial_task_kwargs = {}
+    if instance.source.last_crawl is None or bootstrap_in_progress:
+        initial_task_kwargs = {
+            'delay': getattr(settings, 'INITIAL_SOURCE_TASK_DELAY', 5),
+            'priority': getattr(settings, 'INITIAL_SOURCE_TASK_PRIORITY', 100),
+        }
     # Reset the skip flag if the download cap has changed if the media has not
     # already been downloaded
     downloaded = instance.downloaded
@@ -249,10 +257,16 @@ def media_post_save(sender, instance, created, **kwargs):
         downloaded = False
     if (instance.source.download_media and instance.can_download) and not (
         instance.skip or downloaded or existing_media_download_task):
+        download_task_kwargs = dict(initial_task_kwargs)
+        if instance.is_first_source_download:
+            download_task_kwargs.update({
+                'delay': getattr(settings, 'INITIAL_SOURCE_TASK_DELAY', 5),
+                'priority': getattr(settings, 'INITIAL_SOURCE_TASK_PRIORITY', 100),
+            })
         TaskHistory.schedule(
             download_media_file,
             str(media.pk),
-            **initial_task_kwargs,
+            **download_task_kwargs,
             remove_duplicates=True,
             vn_fmt=_('Downloading media for "{}"'),
             vn_args=(media.name,),

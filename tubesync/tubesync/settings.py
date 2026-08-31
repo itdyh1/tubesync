@@ -333,6 +333,7 @@ MAX_ENTRIES_PROCESSING = 0                  # Number of videos to process on sou
 INITIAL_SOURCE_INDEX_ENTRIES = 3            # Newest items to index immediately for a new source
 INITIAL_SOURCE_FULL_INDEX_DELAY = 300       # Let the newest download start before the full refresh
 INITIAL_SOURCE_TASK_DELAY = 5               # Race-safe delay for initial metadata and downloads
+INITIAL_SOURCE_TASK_PRIORITY = 100          # Keep newest-first work ahead of the existing backlog
 
 SOURCES_PER_PAGE = 100
 MEDIA_PER_PAGE = 144

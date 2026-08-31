@@ -18,7 +18,7 @@ from common.utils import append_uri_params, mkdir_p
 from ..models import Source, Media
 from ..forms import ValidateSourceForm, ConfirmDeleteSourceForm, SourceForm
 from ..utils import validate_url
-from ..tasks import get_source_completed_tasks, get_error_message, index_source
+from ..tasks import bootstrap_source, get_source_completed_tasks, get_error_message
 from ..choices import (Val, IndexSchedule, YouTube_SourceType,
                        youtube_long_source_types, youtube_validation_urls)
 from .. import signals # noqa
@@ -74,10 +74,11 @@ class SourceSyncNowView(View):
         except Source.DoesNotExist:
             return HttpResponseNotFound()
         TaskHistory.schedule(
-            index_source,
+            bootstrap_source,
             str(source.pk),
-            delay=index_source.settings.get('delay'),
-            vn_fmt=_('Index media from source "{}" once'),
+            delay=bootstrap_source.settings.get('delay'),
+            remove_duplicates=True,
+            vn_fmt=_('Index newest media from source "{}" once'),
             vn_args=(source.name,),
         )
         url = reverse_lazy('sync:sources')

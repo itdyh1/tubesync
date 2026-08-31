@@ -12,6 +12,7 @@ from sync.models import Media, Source
 from sync.tasks import (
     _index_source,
     bootstrap_source,
+    download_media_metadata,
     get_media_metadata_task,
     index_source,
 )
@@ -112,6 +113,36 @@ class FastInitialIndexTaskTestCase(TestCase):
         Media.objects.filter(pk=older.pk).update(downloaded=True)
         self.assertFalse(newest.is_first_source_download)
 
+    @override_settings(
+        INITIAL_SOURCE_TASK_DELAY=2,
+        INITIAL_SOURCE_TASK_PRIORITY=100,
+    )
+    @patch.object(TaskHistory, 'schedule')
+    def test_initial_metadata_is_scheduled_ahead_of_existing_downloads(self, schedule):
+        source = Source.objects.create(
+            key='priority-source-key',
+            name='priority-source',
+            directory='priority-source',
+        )
+        schedule.reset_mock()
+
+        media = Media.objects.create(
+            source=source,
+            key='priority-video',
+            published=timezone.now(),
+            title='Priority video',
+        )
+
+        metadata_calls = [
+            call for call in schedule.call_args_list
+            if call.args and call.args[0] is download_media_metadata
+        ]
+        self.assertEqual(len(metadata_calls), 1, schedule.call_args_list)
+        metadata_call = metadata_calls[0]
+        self.assertEqual(metadata_call.args[1], str(media.pk))
+        self.assertEqual(metadata_call.kwargs['delay'], 2)
+        self.assertEqual(metadata_call.kwargs['priority'], 100)
+
     @override_settings(MAX_RUN_TIME=3600)
     @patch.object(TaskHistory, 'schedule')
     def test_queued_metadata_task_is_detected_before_execution(self, _schedule):
@@ -130,12 +161,20 @@ class FastInitialIndexTaskTestCase(TestCase):
 
         self.assertEqual(get_media_metadata_task(str(media.pk)), task)
 
-    def test_partial_index_does_not_advance_or_cleanup_the_full_crawl(self):
-        with patch.object(TaskHistory, 'schedule'), \
+    @override_settings(
+        INITIAL_SOURCE_TASK_DELAY=2,
+        INITIAL_SOURCE_TASK_PRIORITY=100,
+    )
+    def test_partial_index_promotes_metadata_without_advancing_full_crawl(self):
+        with patch.object(TaskHistory, 'schedule') as schedule, \
              patch('sync.tasks.cleanup_completed_tasks'), \
              patch('sync.tasks.cleanup_old_media'), \
              patch('sync.tasks.cleanup_removed_media') as cleanup_removed_media, \
              patch('sync.tasks.get_first_task', return_value=None), \
+             patch(
+                 'sync.tasks.get_media_metadata_task',
+                 return_value=SimpleNamespace(priority=65),
+             ), \
              patch('sync.tasks.download_media_image'), \
              patch('sync.tasks.migrate_to_metadata') as migrate_to_metadata, \
              patch('sync.tasks.huey_lock_task') as huey_lock_task:
@@ -165,6 +204,13 @@ class FastInitialIndexTaskTestCase(TestCase):
         cleanup_removed_media.assert_not_called()
         migrate_to_metadata.call_local.assert_called_once()
         self.assertTrue(Media.objects.filter(source=source, key='newest-video').exists())
+        metadata_calls = [
+            call for call in schedule.call_args_list
+            if call.args and call.args[0] is download_media_metadata
+        ]
+        self.assertEqual(len(metadata_calls), 1, schedule.call_args_list)
+        self.assertEqual(metadata_calls[0].kwargs['delay'], 2)
+        self.assertEqual(metadata_calls[0].kwargs['priority'], 100)
 
     @override_settings(
         INITIAL_SOURCE_INDEX_ENTRIES=4,

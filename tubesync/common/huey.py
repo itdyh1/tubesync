@@ -429,6 +429,10 @@ def historical_task(signal_name, task_obj, exception_obj=None, /, *, huey=None):
     if signal_name == signals.SIGNAL_EXECUTING:
         th.attempts += 1
         th.start_at = signal_dt
+    elif signal_name in (signals.SIGNAL_REVOKED, signals.SIGNAL_EXPIRED) and th.start_at is None:
+        # A queued task that terminates before execution must not continue to
+        # look pending to application-level duplicate detection.
+        th.start_at = signal_dt - datetime.timedelta(microseconds=1)
     elif exception_obj is not None:
         th.failed_at = signal_dt
         th.last_error = str(exception_obj)

@@ -167,8 +167,20 @@ def get_running_tasks_by_name(arg_str, instance_id, /):
     name = arg_str
     if '.' not in name:
         name = f'sync.tasks.{name}'
-    tqs = get_model_tasks(instance_id, qs=get_running_tasks())
-    return tqs.filter(name=name)
+    now = timezone.now()
+    max_run_time = getattr(settings, 'MAX_RUN_TIME', 3600)
+    queued_since = now - timezone.timedelta(seconds=max_run_time)
+    tqs = get_model_tasks(instance_id).filter(name=name)
+    return tqs.filter(
+        db.models.Q(
+            start_at=db.models.F('end_at'),
+            scheduled_at__lte=db.models.F('end_at'),
+        ) |
+        db.models.Q(
+            start_at__isnull=True,
+            end_at__gte=queued_since,
+        )
+    )
 
 def get_media_download_task(media_id):
     tqs = get_running_tasks_by_name('download_media_file', media_id)
@@ -696,15 +708,16 @@ def _index_source(
                 priority += 5
             else:
                 priority -= 5
-            log.info(f'Scheduling task to download metadata for: {media.url}')
-            TaskHistory.schedule(
-                download_media_metadata,
-                str(media.pk),
-                priority=priority,
-                remove_duplicates=True,
-                vn_fmt=_('Downloading metadata for: "{}": {}'),
-                vn_args=(media.key, media.name,),
-            )
+            if not get_media_metadata_task(str(media.pk)):
+                log.info(f'Scheduling task to download metadata for: {media.url}')
+                TaskHistory.schedule(
+                    download_media_metadata,
+                    str(media.pk),
+                    priority=priority,
+                    remove_duplicates=True,
+                    vn_fmt=_('Downloading metadata for: "{}": {}'),
+                    vn_args=(media.key, media.name,),
+                )
     # Reset task.verbose_name to the saved value
     update_task_status(task, None)
     # Update any remaining items in the batches

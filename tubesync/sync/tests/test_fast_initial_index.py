@@ -9,7 +9,12 @@ from django.utils import timezone
 
 from common.models import TaskHistory
 from sync.models import Media, Source
-from sync.tasks import _index_source, bootstrap_source, index_source
+from sync.tasks import (
+    _index_source,
+    bootstrap_source,
+    get_media_metadata_task,
+    index_source,
+)
 from sync.youtube import _download_sleep_options, get_media_info
 
 
@@ -106,6 +111,24 @@ class FastInitialIndexTaskTestCase(TestCase):
         older.downloaded = True
         Media.objects.filter(pk=older.pk).update(downloaded=True)
         self.assertFalse(newest.is_first_source_download)
+
+    @override_settings(MAX_RUN_TIME=3600)
+    @patch.object(TaskHistory, 'schedule')
+    def test_queued_metadata_task_is_detected_before_execution(self, _schedule):
+        source = Source.objects.create(
+            key='queued-task-source-key',
+            name='queued-task-source',
+            directory='queued-task-source',
+        )
+        media = Media.objects.create(source=source, key='queued-video')
+        task = TaskHistory.objects.create(
+            name='sync.tasks.download_media_metadata',
+            task_id='c78953a9-cf00-4c80-ae91-745d5744311c',
+            task_params=[[str(media.pk)], '{}'],
+            start_at=None,
+        )
+
+        self.assertEqual(get_media_metadata_task(str(media.pk)), task)
 
     def test_partial_index_does_not_advance_or_cleanup_the_full_crawl(self):
         with patch.object(TaskHistory, 'schedule'), \

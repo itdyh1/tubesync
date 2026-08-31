@@ -330,6 +330,9 @@ HEALTHCHECK_ALLOWED_IPS = ('127.0.0.1',)
 MAX_RUN_TIME = 12*(60*60)                   # Maximum amount of time in seconds a task can run
 COMPLETED_TASKS_DAYS_TO_KEEP = 7            # Number of days to keep completed tasks
 MAX_ENTRIES_PROCESSING = 0                  # Number of videos to process on source refresh (0 for no limit)
+INITIAL_SOURCE_INDEX_ENTRIES = 3            # Newest items to index immediately for a new source
+INITIAL_SOURCE_FULL_INDEX_DELAY = 300       # Let the newest download start before the full refresh
+INITIAL_SOURCE_TASK_DELAY = 5               # Race-safe delay for initial metadata and downloads
 
 SOURCES_PER_PAGE = 100
 MEDIA_PER_PAGE = 144

@@ -14,7 +14,7 @@ from .models import Source, Media, Metadata
 from .tasks import (
     get_media_download_task, get_media_metadata_task, get_media_thumbnail_task,
     delete_all_media_for_source, save_all_media_for_source,
-    check_source_directory_exists, download_source_images, index_source,
+    bootstrap_source, check_source_directory_exists, download_source_images, index_source,
     download_media_file, download_media_metadata, download_media_image,
 )
 from .utils import delete_file
@@ -119,12 +119,13 @@ def source_post_save(sender, instance, created, **kwargs):
                 delay=download_source_images.settings.get('delay'),
             )
         if source.is_active:
-            log.info(f'Scheduling first media indexing for source: {source.name}')
+            log.info(f'Scheduling immediate newest-first indexing for source: {source.name}')
             TaskHistory.schedule(
-                index_source,
+                bootstrap_source,
                 str(source.pk),
-                delay=600,
-                vn_fmt=_('Index media from source "{}"'),
+                delay=0,
+                remove_duplicates=True,
+                vn_fmt=_('Index newest media from source "{}"'),
                 vn_args=(source.name,),
             )
 
@@ -174,6 +175,13 @@ def media_post_save(sender, instance, created, **kwargs):
     # Triggered after media is saved
     skip_changed = False
     can_download_changed = False
+    # New sources use a tiny newest-first bootstrap. Do not add the normal
+    # one-minute task delays while that first download pipeline is starting.
+    initial_task_kwargs = (
+        {'delay': getattr(settings, 'INITIAL_SOURCE_TASK_DELAY', 5)}
+        if instance.source.last_crawl is None
+        else {}
+    )
     # Reset the skip flag if the download cap has changed if the media has not
     # already been downloaded
     downloaded = instance.downloaded
@@ -203,6 +211,7 @@ def media_post_save(sender, instance, created, **kwargs):
         TaskHistory.schedule(
             download_media_metadata,
             str(media.pk),
+            **initial_task_kwargs,
             remove_duplicates=True,
             vn_fmt=_('Downloading metadata for: {}: "{}"'),
             vn_args=(media.key, media.name,),
@@ -243,6 +252,7 @@ def media_post_save(sender, instance, created, **kwargs):
         TaskHistory.schedule(
             download_media_file,
             str(media.pk),
+            **initial_task_kwargs,
             remove_duplicates=True,
             vn_fmt=_('Downloading media for "{}"'),
             vn_args=(media.name,),

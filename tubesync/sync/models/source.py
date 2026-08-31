@@ -584,7 +584,7 @@ class Source(db.models.Model):
             return True
         return bool(re.search(self.filter_text, media_item_title))
 
-    def get_index(self, url_type, /):
+    def get_index(self, url_type, /, *, max_entries=None):
         indexer = self.INDEXERS.get(self.source_type, None)
         if not callable(indexer):
             # ruff: ignore[TRY002,TRY004]
@@ -595,7 +595,7 @@ class Source(db.models.Model):
         entries = list()
         try:
             url = self.get_index_url(url_type)
-            response = indexer(url, days=days)
+            response = indexer(url, days=days, max_entries=max_entries)
         except DownloadError as e:
             if str(e).endswith(f': This channel does not have a {url_type} tab'):
                 return entries
@@ -635,29 +635,46 @@ class Source(db.models.Model):
             metadata.save(update_fields=update_fields)
         return entries
 
-    def index_media(self):
+    def index_media(self, *, max_entries=None, newest_first=False):
         '''
             Index the media source returning a queue of media metadata as dicts.
         '''
-        entries = queue(list(), getattr(settings, 'MAX_ENTRIES_PROCESSING', 0) or None)
+        configured_limit = getattr(settings, 'MAX_ENTRIES_PROCESSING', 0) or None
+        requested_limit = max_entries if max_entries and max_entries > 0 else None
+        limits = [limit for limit in (configured_limit, requested_limit) if limit]
+        entry_limit = min(limits) if limits else None
+        entries = queue(list(), entry_limit)
         if self.index_videos:
-            videos = self.get_index('videos')
-            entries.extend(reversed(videos))
+            videos = self.get_index('videos', max_entries=entry_limit)
+            if newest_first:
+                entries.extend(videos[:entry_limit])
+            else:
+                entries.extend(reversed(videos))
 
         # Playlists do something different that I have yet to figure out
         # ruff: ignore[SIM102]
         if not self.is_playlist:
             if self.index_streams:
-                streams = self.get_index('streams')
+                streams = self.get_index('streams', max_entries=entry_limit)
                 if entries.maxlen is None or 0 == len(entries):
-                    entries.extend(reversed(streams))
+                    selected_streams = (
+                        streams[:entries.maxlen]
+                        if newest_first and entries.maxlen
+                        else streams
+                    )
+                    entries.extend(
+                        selected_streams if newest_first else reversed(selected_streams)
+                    )
                 else:
                     # share the queue between streams and videos
                     allowed_streams = max(
                         entries.maxlen // 2,
                         entries.maxlen - len(entries),
                     )
-                    entries.extend(reversed(streams[: allowed_streams]))
+                    selected_streams = streams[: allowed_streams]
+                    entries.extend(
+                        selected_streams if newest_first else reversed(selected_streams)
+                    )
 
         return entries
 

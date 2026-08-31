@@ -1,0 +1,6 @@
+ARG TUBESYNC_BASE_IMAGE=ghcr.io/meeb/tubesync:latest
+FROM ${TUBESYNC_BASE_IMAGE}
+
+# Keep the official runtime and replace only the forked application modules.
+COPY tubesync/sync /app/sync
+COPY tubesync/tubesync/settings.py /app/tubesync/settings.py

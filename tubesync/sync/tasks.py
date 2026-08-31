@@ -51,6 +51,7 @@ register_huey_signals()
 
 def get_task_map():
     TASK_MAP = {
+        'bootstrap_source': Source,
         'index_source': Source,
         'download_media_image': Media,
         'download_media_file': Media,
@@ -516,8 +517,14 @@ def migrate_to_metadata(media_id):
     migrating_lock.acquired = False
 
 
-@db_task(delay=30, priority=80, queue=Val(TaskQueue.LIMIT))
-def index_source(source_id):
+def _index_source(
+    source_id,
+    *,
+    max_entries=None,
+    newest_first=False,
+    partial=False,
+    task_name='index_source',
+):
     '''
         Indexes media available from a Source object.
     '''
@@ -544,11 +551,19 @@ def index_source(source_id):
     # ruff: ignore[B018]
     source.task_run_at_dt
     update_model(source, target_schedule=source.target_schedule)
-    # Reset any errors
-    source.has_failed = False
+    # A partial bootstrap must not clear the result of the last exhaustive crawl.
+    if not partial:
+        source.has_failed = False
     # Index the source
-    videos = source.index_media()
+    videos = source.index_media(
+        max_entries=max_entries,
+        newest_first=newest_first,
+    )
     if not videos:
+        if partial:
+            log.info(f'Initial newest-first index returned no media for source: {source}')
+            indexing_lock.acquired = False
+            return False
         source.has_failed = True
         update_model(source, has_failed=source.has_failed)
         indexing_lock.acquired = False
@@ -556,15 +571,18 @@ def index_source(source_id):
                                f'media to index, is the source key valid? Check the '
                                f'source configuration is correct and that the source '
                                f'is reachable')
-    # Got some media, update the last crawl timestamp
-    source.last_crawl = timezone.now()
-    update_model(
-        source,
-        has_failed=source.has_failed,
-        last_crawl=source.last_crawl,
-    )
+    crawl_time = timezone.now()
+    # Only an exhaustive crawl advances the schedule and source health state.
+    if not partial:
+        source.last_crawl = crawl_time
+        update_model(
+            source,
+            has_failed=source.has_failed,
+            last_crawl=source.last_crawl,
+        )
     num_videos = len(videos)
-    log.info(f'Found {num_videos} media items for source: {source}')
+    index_kind = 'initial newest-first' if partial else 'full'
+    log.info(f'Found {num_videos} media items in {index_kind} index for source: {source}')
     tvn_format = '{:,}' + f'/{num_videos:,}'
     db_batch_data = queue(list(), maxlen=50)
     db_fields_data = frozenset((
@@ -579,7 +597,7 @@ def index_source(source_id):
         'title',
     ))
     fields = lambda f, m: m.get_metadata_field(f)
-    task = get_source_index_task(source_id)
+    task = get_first_task(f'sync.tasks.{task_name}', source_id)
     if task:
         task._verbose_name = remove_enclosed(
             task.verbose_name, '[', ']', ' ',
@@ -631,19 +649,27 @@ def index_source(source_id):
         ).get_or_create(source=source, key=key)
         if site:
             data.site = site
-        data.retrieved = source.last_crawl
+        data.retrieved = crawl_time
         data.value = { k: v for k,v in video.items() if v is not None }
-        db_batch_data.append(data)
+        if partial:
+            data.save(update_fields=db_fields_data)
+        else:
+            db_batch_data.append(data)
         migrating_lock = huey_lock_task(
             f'index_media:{media.uuid}',
             queue=Val(TaskQueue.FS),
         )
         if not migrating_lock.acquired:
             migrating_lock.acquired = True
-        migrate_to_metadata(
-            str(media.pk),
-            delay=migrate_to_metadata.settings.get('delay'),
-        )
+        if partial:
+            # The normal task waits a minute. Bootstrap entries need this data
+            # migrated before their fast metadata task reaches the lock.
+            migrate_to_metadata.call_local(str(media.pk))
+        else:
+            migrate_to_metadata(
+                str(media.pk),
+                delay=migrate_to_metadata.settings.get('delay'),
+            )
         if not new_media:
             # update the existing media
             for key, value in media_defaults.items():
@@ -684,8 +710,10 @@ def index_source(source_id):
     # Update any remaining items in the batches
     save_db_batch(Metadata.objects, db_batch_data, db_fields_data)
     save_db_batch(Media.objects, db_batch_media, db_fields_media)
-    # Cleanup of media no longer available from the source
-    cleanup_removed_media(str(source.pk), video_keys)
+    # A partial newest-first index only sees a subset, so it must never mark the
+    # rest of the source as removed.
+    if not partial:
+        cleanup_removed_media(str(source.pk), video_keys)
     # Clear references to indexed data
     videos = video = None
     db_batch_data.clear()
@@ -703,6 +731,43 @@ def index_source(source_id):
         ),
     )
     return True
+
+
+@db_task(delay=30, priority=80, queue=Val(TaskQueue.LIMIT))
+def index_source(source_id):
+    return _index_source(source_id)
+
+
+@db_task(priority=100, queue=Val(TaskQueue.LIMIT))
+def bootstrap_source(source_id):
+    '''
+        Index a few newest items immediately, then queue the exhaustive crawl.
+    '''
+    try:
+        return _index_source(
+            source_id,
+            max_entries=getattr(settings, 'INITIAL_SOURCE_INDEX_ENTRIES', 3),
+            newest_first=True,
+            partial=True,
+            task_name='bootstrap_source',
+        )
+    finally:
+        source = Source.objects.filter(pk=source_id).only(
+            'uuid',
+            'name',
+            'index_schedule',
+            'index_videos',
+            'index_streams',
+        ).first()
+        if source and source.is_active:
+            TaskHistory.schedule(
+                index_source,
+                str(source.pk),
+                delay=getattr(settings, 'INITIAL_SOURCE_FULL_INDEX_DELAY', 30),
+                remove_duplicates=True,
+                vn_fmt=_('Index remaining media from source "{}"'),
+                vn_args=(source.name,),
+            )
 
 
 @db_task(priority=100, retries=15, backoff_class=DjangoBackgroundTasksBackoff, task_base=AttemptsTask, queue=Val(TaskQueue.FS))

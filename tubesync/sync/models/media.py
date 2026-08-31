@@ -1043,6 +1043,22 @@ class Media(models.Model):
         state = self.get_download_state(task)
         return self.STATE_ICONS.get(state, self.STATE_ICONS[Val(MediaState.UNKNOWN)])
 
+    @property
+    def is_first_source_download(self):
+        first_download_candidate = self.source.media_source.filter(
+            can_download=True,
+            downloaded=False,
+            manual_skip=False,
+            skip=False,
+        ).order_by(
+            models.F('published').desc(nulls_last=True),
+            models.F('created').desc(),
+        ).values_list('pk', flat=True).first()
+        return (
+            first_download_candidate == self.pk and
+            not self.source.media_source.filter(downloaded=True).exists()
+        )
+
     def download_media(self):
         format_str = self.get_format_str()
         if not format_str:
@@ -1052,8 +1068,9 @@ class Media(models.Model):
         download_youtube_media(self.url, format_str, self.source.extension,
                                str(self.filepath), self.source.write_json,
                                self.source.sponsorblock_categories.expand_choices, self.source.embed_thumbnail,
-                               self.source.embed_metadata, self.source.enable_sponsorblock,
-                              self.source.write_subtitles, self.source.auto_subtitles,self.source.sub_langs )
+                              self.source.embed_metadata, self.source.enable_sponsorblock,
+                              self.source.write_subtitles, self.source.auto_subtitles,self.source.sub_langs,
+                              start_immediately=self.is_first_source_download)
         # Return the download paramaters
         return format_str, self.source.extension
 

@@ -212,9 +212,9 @@ class FrontEndTestCase(TestCase):
         # Check the source detail page loads
         response = c.get(f'/source/{source_uuid}')
         self.assertEqual(response.status_code, 200)
-        # Check a task was created to index the media for the new source
+        # Check the immediate newest-first bootstrap was created for the new source
         index_task_qs = TaskHistory.objects.filter(
-            name='sync.tasks.index_source',
+            name='sync.tasks.bootstrap_source',
             task_params__0__0=source_uuid,
         ).order_by('end_at')
         self.assertTrue(index_task_qs)
@@ -300,8 +300,12 @@ class FrontEndTestCase(TestCase):
         # Check that the SponsorBlock categories remain saved
         self.assertEqual(source.sponsorblock_categories.selected_choices,
                          expected_categories)
-        # Check a new task has been created by seeing if the pk has changed
-        new_task = index_task_qs.last()
+        # A source update schedules the normal exhaustive index task.
+        new_task = TaskHistory.objects.filter(
+            name='sync.tasks.index_source',
+            task_params__0__0=source_uuid,
+        ).order_by('end_at').last()
+        self.assertTrue(new_task)
         self.assertNotEqual(task.pk, new_task.pk)
         # Delete source confirmation page
         response = c.get(f'/source-delete/{source_uuid}')

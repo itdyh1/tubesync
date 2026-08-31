@@ -187,7 +187,7 @@ def _subscriber_only(msg='', response=None):
     return False
 
 
-def get_media_info(url, /, *, days=None, info_json=None):
+def get_media_info(url, /, *, days=None, info_json=None, max_entries=None):
     '''
         Extracts information from a YouTube URL and returns it as a dict. For a channel
         or playlist this returns a dict of all the videos on the channel or playlist
@@ -202,6 +202,14 @@ def get_media_info(url, /, *, days=None, info_json=None):
         start = (
             f'yesterday-{days!s}days' if days else None
         )
+    try:
+        max_entries = int(str(max_entries), 10)
+    except (TypeError, ValueError):
+        max_entries = None
+    if max_entries is not None and max_entries <= 0:
+        max_entries = None
+    partial_playlist = max_entries is not None
+
     opts = get_yt_opts()
     default_opts = yt_dlp.parse_options([]).options
     class NoDefaultValue: pass # a unique Singleton, that may be checked for later
@@ -230,11 +238,12 @@ def get_media_info(url, /, *, days=None, info_json=None):
     extractor_args['youtubetab'] = ea_ytt_dict
     default_postprocessors = user_set('postprocessors', default_opts.__dict__, list())
     postprocessors = user_set('postprocessors', opts, default_postprocessors)
-    postprocessors.append(dict(
-        key='Exec',
-        when='playlist',
-        exec_cmd="/usr/bin/env python3 /app/manage.py full-playlist %(id)q '%(playlist_count)d'",
-    ))
+    if not partial_playlist:
+        postprocessors.append(dict(
+            key='Exec',
+            when='playlist',
+            exec_cmd="/usr/bin/env python3 /app/manage.py full-playlist %(id)q '%(playlist_count)d'",
+        ))
     cache_directory_path = Path(user_set('cachedir', opts, '/dev/shm'))
     playlist_infojson = 'postprocessor_[%(id)s]_%(n_entries)d_%(playlist_count)d_temp'
     outtmpl = dict(
@@ -249,11 +258,11 @@ def get_media_info(url, /, *, days=None, info_json=None):
         'ignoreerrors': False, # explicitly set this to catch exceptions
         'ignore_no_formats_error': False, # we must fail first to try again with this enabled
         'skip_download': True,
-        'simulate': False,
+        'simulate': partial_playlist,
         'logger': log,
         'extract_flat': True,
-        'allow_playlist_files': True,
-        'check_formats': True,
+        'allow_playlist_files': not partial_playlist,
+        'check_formats': not partial_playlist,
         'check_thumbnails': False,
         'clean_infojson': False,
         'daterange': yt_dlp.utils.DateRange(start=start),
@@ -265,8 +274,10 @@ def get_media_info(url, /, *, days=None, info_json=None):
         'skip_unavailable_fragments': False,
         'sleep_interval_requests': sleep_interval_requests,
         'verbose': bool(settings.DEBUG),
-        'writeinfojson': True,
+        'writeinfojson': not partial_playlist,
     })
+    if partial_playlist:
+        opts['playlistend'] = max_entries
     if start:
         log.debug(f'get_media_info: used date range: {opts["daterange"]} for URL: {url}')
     response = {}
@@ -295,6 +306,18 @@ def get_media_info(url, /, *, days=None, info_json=None):
     return response
 
 
+def _download_sleep_options(start_immediately=False):
+    if start_immediately:
+        return {
+            'sleep_interval': 0,
+            'max_sleep_interval': 0,
+        }
+    return {
+        'sleep_interval': 10,
+        'max_sleep_interval': min(15*60, max(60, settings.DOWNLOAD_MEDIA_DELAY)),
+    }
+
+
 # Yes, this looks odd. But, it works.
 # It works without also causing indentation problems.
 # I'll take ease of editing, thanks.
@@ -303,7 +326,7 @@ def download_media(
     info_json, sponsor_categories=None,
     embed_thumbnail=False, embed_metadata=False,
     skip_sponsors=True, write_subtitles=False,
-    auto_subtitles=False, sub_langs='en'
+    auto_subtitles=False, sub_langs='en', start_immediately=False,
 ):
     '''
         Downloads a YouTube URL to a file on disk.
@@ -407,13 +430,12 @@ def download_media(
         'check_formats': None,
         'overwrites': None,
         'skip_unavailable_fragments': False,
-        'sleep_interval': 10,
-        'max_sleep_interval': min(15*60, max(60, settings.DOWNLOAD_MEDIA_DELAY)),
         'paths': opts.get('paths', dict()),
         'postprocessor_args': opts.get('postprocessor_args', dict()),
         'postprocessor_hooks': opts.get('postprocessor_hooks', list()),
         'progress_hooks': opts.get('progress_hooks', list()),
     }
+    ytopts.update(_download_sleep_options(start_immediately))
     output_dir = os.path.dirname(output_file)
     temp_dir_parent = output_dir
     temp_dir_prefix = '.yt_dlp-'
